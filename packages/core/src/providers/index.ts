@@ -12,6 +12,8 @@ export interface ModelConfig {
   apiKey: string;
   format: ApiFormat;
   model: string;
+  /** Extra request headers, e.g. a routing/session header some gateways require. */
+  headers?: Record<string, string>;
 }
 
 const LEGACY_NOTICE =
@@ -117,6 +119,26 @@ function legacyConfig(env: NodeJS.ProcessEnv): ModelConfig | null {
   );
 }
 
+/** LLM_API_HEADERS — a JSON object of extra request headers (string values only). */
+function parseHeaders(value: string | undefined, envName: string): Record<string, string> | undefined {
+  if (!value || !value.trim()) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new Error(`${envName} must be a JSON object of string headers`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${envName} must be a JSON object of string headers`);
+  }
+  const headers: Record<string, string> = {};
+  for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+    if (typeof val !== "string") throw new Error(`${envName}.${key} must be a string`);
+    headers[key] = val;
+  }
+  return headers;
+}
+
 export function resolveModelConfig(env: NodeJS.ProcessEnv = process.env): ModelConfig {
   if (env.LLM_API_BASE_URL) {
     return {
@@ -124,6 +146,7 @@ export function resolveModelConfig(env: NodeJS.ProcessEnv = process.env): ModelC
       apiKey: env.LLM_API_KEY ?? "not-needed",
       format: parseFormat(env.LLM_API_FORMAT, "openai", "LLM_API_FORMAT"),
       model: env.LLM_MODEL ?? "",
+      headers: parseHeaders(env.LLM_API_HEADERS, "LLM_API_HEADERS"),
     };
   }
 
@@ -142,6 +165,7 @@ export function resolveFallbackConfig(env: NodeJS.ProcessEnv = process.env): Mod
     apiKey: env.LLM_FALLBACK_API_KEY ?? "not-needed",
     format: parseFormat(env.LLM_FALLBACK_API_FORMAT, "openai", "LLM_FALLBACK_API_FORMAT"),
     model: env.LLM_FALLBACK_MODEL ?? "",
+    headers: parseHeaders(env.LLM_FALLBACK_API_HEADERS, "LLM_FALLBACK_API_HEADERS"),
   };
 }
 
@@ -202,12 +226,13 @@ export async function createModel(cfg: ModelConfig): Promise<ResolvedLanguageMod
 
   switch (cfg.format) {
     case "anthropic":
-      return createAnthropic({ baseURL: cfg.baseURL, apiKey: cfg.apiKey, fetch: llmFetch })(model) as ResolvedLanguageModel;
+      return createAnthropic({ baseURL: cfg.baseURL, apiKey: cfg.apiKey, headers: cfg.headers, fetch: llmFetch })(model) as ResolvedLanguageModel;
     case "openai":
       return createOpenAICompatible({
         name: "custom",
         baseURL: normalizeV1(cfg.baseURL),
         apiKey: cfg.apiKey,
+        headers: cfg.headers,
         fetch: llmFetch,
       })(model) as ResolvedLanguageModel;
   }
