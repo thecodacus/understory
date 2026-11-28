@@ -164,6 +164,60 @@ describe("generic provider config", () => {
     });
   });
 
+  it("reads extra request headers from LLM_API_HEADERS", () => {
+    expect(
+      resolveModelConfig(
+        env({
+          LLM_API_BASE_URL: "https://gateway.example.com/v1",
+          LLM_API_KEY: "k",
+          LLM_API_FORMAT: "openai",
+          LLM_MODEL: "m",
+          LLM_API_HEADERS: '{"x-session":"abc","x-team":"eng"}',
+        })
+      ).headers
+    ).toEqual({ "x-session": "abc", "x-team": "eng" });
+
+    expect(
+      resolveFallbackConfig(
+        env({
+          LLM_FALLBACK_API_BASE_URL: "https://fallback.example.com/v1",
+          LLM_FALLBACK_API_HEADERS: '{"x-session":"abc"}',
+        })
+      )?.headers
+    ).toEqual({ "x-session": "abc" });
+  });
+
+  it("omits headers when LLM_API_HEADERS is unset or blank", () => {
+    const base = {
+      LLM_API_BASE_URL: "https://gateway.example.com/v1",
+      LLM_API_KEY: "k",
+      LLM_API_FORMAT: "openai",
+      LLM_MODEL: "m",
+    };
+    expect(resolveModelConfig(env(base)).headers).toBeUndefined();
+    expect(resolveModelConfig(env({ ...base, LLM_API_HEADERS: "   " })).headers).toBeUndefined();
+  });
+
+  it("fails closed on a malformed LLM_API_HEADERS", () => {
+    const base = {
+      LLM_API_BASE_URL: "https://gateway.example.com/v1",
+      LLM_API_KEY: "k",
+      LLM_API_FORMAT: "openai",
+      LLM_MODEL: "m",
+    };
+    // Not JSON at all.
+    expect(() => resolveModelConfig(env({ ...base, LLM_API_HEADERS: "x-session: abc" }))).toThrow(
+      /LLM_API_HEADERS must be a JSON object/
+    );
+    // JSON, but not an object of strings.
+    expect(() => resolveModelConfig(env({ ...base, LLM_API_HEADERS: '["a"]' }))).toThrow(
+      /LLM_API_HEADERS must be a JSON object/
+    );
+    expect(() => resolveModelConfig(env({ ...base, LLM_API_HEADERS: '{"x-session":1}' }))).toThrow(
+      /LLM_API_HEADERS.x-session must be a string/
+    );
+  });
+
   it("keeps the historical anthropic default but fails closed on ambiguous legacy env", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
 
