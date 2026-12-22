@@ -75,6 +75,27 @@ describe("discoverLlamaCppModel", () => {
     ).rejects.toThrow(`No models listed at ${url}/v1/models Set LLM_MODEL for this endpoint.`);
   });
 
+  it("rejects a discovery response whose selected entry has no id", async () => {
+    const url = freshBaseURL();
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: [{ status: { value: "loaded" } }] }));
+
+    await expect(
+      createModel({ baseURL: url, apiKey: "secret", format: "openai", model: "" })
+    ).rejects.toThrow(`Model discovery returned an entry without an id at ${url}/v1/models`);
+  });
+
+  it("does not cache a discovered entry without an id", async () => {
+    const url = freshBaseURL();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(jsonResponse({ data: [{ status: { value: "loaded" } }] }))
+      .mockResolvedValueOnce(jsonResponse({ data: [{ id: "model-a" }] }));
+
+    await expect(discoverLlamaCppModel(url)).rejects.toThrow(
+      `Model discovery returned an entry without an id at ${url}/v1/models`
+    );
+    await expect(discoverLlamaCppModel(url)).resolves.toBe("model-a");
+  });
+
   it("does not share discovery results between different credentials for the same URL", async () => {
     const url = freshBaseURL();
     vi.mocked(fetch)

@@ -196,7 +196,11 @@ export async function discoverLlamaCppModel(baseURL: string, apiKey?: string): P
       throw new NoModelsError(`No models listed at ${url}/models`);
     }
     const loaded = models.find((m) => m.status?.value === "loaded");
-    return (loaded ?? models[0]).id;
+    const id = (loaded ?? models[0]).id;
+    if (typeof id !== "string" || id.length === 0) {
+      throw new Error(`Model discovery returned an entry without an id at ${url}/models`);
+    }
+    return id;
   })();
   const entry = { promise, expiresAt: Date.now() + DISCOVERY_TTL_MS };
   discoveryCache.set(cacheKey, entry);
