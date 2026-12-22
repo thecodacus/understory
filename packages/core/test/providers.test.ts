@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { discoverLlamaCppModel, resolveFallbackConfig, resolveModelConfig } from "../src/providers/index.js";
+import { createModel, discoverLlamaCppModel, resolveFallbackConfig, resolveModelConfig } from "../src/providers/index.js";
 import { isRetryableError, withFallback } from "../src/providers/fallback.js";
 
 function jsonResponse(body: unknown) {
@@ -44,6 +44,17 @@ describe("discoverLlamaCppModel", () => {
       })
     );
     await expect(discoverLlamaCppModel(freshBaseURL())).resolves.toBe("model-b");
+  });
+
+  it("sends the configured API key when auto-discovering a model", async () => {
+    const url = freshBaseURL();
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: [{ id: "model-a" }] }));
+
+    await createModel({ baseURL: url, apiKey: "secret", format: "openai", model: "" });
+
+    expect(fetch).toHaveBeenCalledWith(`${url}/v1/models`, {
+      headers: { Authorization: "Bearer secret" },
+    });
   });
 
   it("does not re-fetch within the TTL window", async () => {

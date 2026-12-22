@@ -159,14 +159,17 @@ const discoveryCache = new Map<string, { promise: Promise<string>; expiresAt: nu
  * the first listed. Results are cached per URL with a 60s TTL so model
  * swaps are noticed within a session.
  */
-export async function discoverLlamaCppModel(baseURL: string): Promise<string> {
+export async function discoverLlamaCppModel(baseURL: string, apiKey?: string): Promise<string> {
   const url = normalizeV1(baseURL);
   const cached = discoveryCache.get(url);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.promise;
   }
   const promise = (async () => {
-    const res = await fetch(`${url}/models`);
+    const headers = apiKey && apiKey !== "not-needed"
+      ? { Authorization: `Bearer ${apiKey}` }
+      : undefined;
+    const res = await fetch(`${url}/models`, { headers });
     if (!res.ok) {
       throw new Error(`Model discovery failed: ${res.status} at ${url}/models`);
     }
@@ -191,7 +194,7 @@ export async function createModel(cfg: ModelConfig): Promise<ResolvedLanguageMod
   if (!model) {
     if (cfg.format === "openai") {
       try {
-        model = await discoverLlamaCppModel(cfg.baseURL);
+        model = await discoverLlamaCppModel(cfg.baseURL, cfg.apiKey);
       } catch {
         throw new Error("LLM_MODEL is required for this endpoint.");
       }
