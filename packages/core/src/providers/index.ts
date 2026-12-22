@@ -1,6 +1,7 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModel } from "ai";
+import { createHash } from "node:crypto";
 import { llmFetch } from "./transport.js";
 
 type ResolvedLanguageModel = Extract<LanguageModel, { doGenerate: unknown }>;
@@ -146,27 +147,44 @@ export function resolveFallbackConfig(env: NodeJS.ProcessEnv = process.env): Mod
 }
 
 // Any OpenAI-compatible endpoint exposes GET /v1/models.
-// Cache discovery per base URL for a short TTL — avoids a discovery
-// round-trip on every single agent turn, while still noticing within a
-// session that the user swapped which model (e.g. via llama-swap) has
-// loaded (a process-lifetime cache would never see that again).
+// Cache discovery per base URL and effective credential for a short TTL —
+// avoids a discovery round-trip on every single agent turn, while still
+// noticing within a session that the user swapped which model (e.g. via
+// llama-swap) has loaded (a process-lifetime cache would never see that again).
+// Different credentials for the same URL must not share discovery results or
+// failures because their providers may list different models.
 const DISCOVERY_TTL_MS = 60_000;
 const discoveryCache = new Map<string, { promise: Promise<string>; expiresAt: number }>();
+
+class NoModelsError extends Error {}
+
+function effectiveApiKey(apiKey?: string): string | undefined {
+  return apiKey && apiKey !== "not-needed" ? apiKey : undefined;
+}
+
+function discoveryCacheKey(url: string, apiKey?: string): string {
+  const key = effectiveApiKey(apiKey);
+  // Hash the credential so the cache key cannot expose it in diagnostics.
+  return key ? `${url}\n${createHash("sha256").update(key).digest("hex")}` : url;
+}
 
 /**
  * Auto-discover the model id from an OpenAI-compatible /v1/models endpoint.
  * Prefers a model reported as "loaded" (e.g. by llama-swap); falls back to
- * the first listed. Results are cached per URL with a 60s TTL so model
- * swaps are noticed within a session.
+ * the first listed. Results are cached per URL and effective credential with
+ * a 60s TTL so model swaps are noticed within a session.
  */
-export async function discoverLlamaCppModel(baseURL: string): Promise<string> {
+export async function discoverLlamaCppModel(baseURL: string, apiKey?: string): Promise<string> {
   const url = normalizeV1(baseURL);
-  const cached = discoveryCache.get(url);
+  const cacheKey = discoveryCacheKey(url, apiKey);
+  const cached = discoveryCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.promise;
   }
   const promise = (async () => {
-    const res = await fetch(`${url}/models`);
+    const key = effectiveApiKey(apiKey);
+    const headers = key ? { Authorization: `Bearer ${key}` } : undefined;
+    const res = await fetch(`${url}/models`, { headers });
     if (!res.ok) {
       throw new Error(`Model discovery failed: ${res.status} at ${url}/models`);
     }
@@ -175,14 +193,22 @@ export async function discoverLlamaCppModel(baseURL: string): Promise<string> {
     };
     const models = body.data ?? [];
     if (models.length === 0) {
-      throw new Error(`No models listed at ${url}/models`);
+      throw new NoModelsError(`No models listed at ${url}/models`);
     }
     const loaded = models.find((m) => m.status?.value === "loaded");
-    return (loaded ?? models[0]).id;
+    const id = (loaded ?? models[0]).id;
+    if (typeof id !== "string" || id.length === 0) {
+      throw new Error(`Model discovery returned an entry without an id at ${url}/models`);
+    }
+    return id;
   })();
-  discoveryCache.set(url, { promise, expiresAt: Date.now() + DISCOVERY_TTL_MS });
-  // Don't cache failures — the server may just be starting up.
-  promise.catch(() => discoveryCache.delete(url));
+  const entry = { promise, expiresAt: Date.now() + DISCOVERY_TTL_MS };
+  discoveryCache.set(cacheKey, entry);
+  // Don't cache failures — the server may just be starting up. Only evict this
+  // entry so a newer request for the same URL and credential is not removed.
+  promise.catch(() => {
+    if (discoveryCache.get(cacheKey) === entry) discoveryCache.delete(cacheKey);
+  });
   return promise;
 }
 
@@ -191,9 +217,12 @@ export async function createModel(cfg: ModelConfig): Promise<ResolvedLanguageMod
   if (!model) {
     if (cfg.format === "openai") {
       try {
-        model = await discoverLlamaCppModel(cfg.baseURL);
-      } catch {
-        throw new Error("LLM_MODEL is required for this endpoint.");
+        model = await discoverLlamaCppModel(cfg.baseURL, cfg.apiKey);
+      } catch (err) {
+        if (err instanceof NoModelsError) {
+          throw new Error(`${err.message} Set LLM_MODEL for this endpoint.`, { cause: err });
+        }
+        throw err;
       }
     } else {
       throw new Error("LLM_MODEL is required for this endpoint.");

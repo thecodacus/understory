@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { discoverLlamaCppModel, resolveFallbackConfig, resolveModelConfig } from "../src/providers/index.js";
+import { createModel, discoverLlamaCppModel, resolveFallbackConfig, resolveModelConfig } from "../src/providers/index.js";
 import { isRetryableError, withFallback } from "../src/providers/fallback.js";
 
 function jsonResponse(body: unknown) {
@@ -10,8 +10,8 @@ function env(values: Record<string, string | undefined>): NodeJS.ProcessEnv {
   return values as NodeJS.ProcessEnv;
 }
 
-// Each test uses its own base URL — discovery is cached per URL, and the
-// cache is module-level state shared across tests in this file.
+// Each test uses its own base URL — discovery is cached per URL and effective
+// credential, and the cache is module-level state shared across tests.
 let counter = 0;
 function freshBaseURL() {
   return `http://localhost:${8080 + counter++}`;
@@ -44,6 +44,95 @@ describe("discoverLlamaCppModel", () => {
       })
     );
     await expect(discoverLlamaCppModel(freshBaseURL())).resolves.toBe("model-b");
+  });
+
+  it("sends the configured API key when auto-discovering a model", async () => {
+    const url = freshBaseURL();
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: [{ id: "model-a" }] }));
+
+    await createModel({ baseURL: url, apiKey: "secret", format: "openai", model: "" });
+
+    expect(fetch).toHaveBeenCalledWith(`${url}/v1/models`, {
+      headers: { Authorization: "Bearer secret" },
+    });
+  });
+
+  it("preserves discovery authentication errors instead of reporting a missing model", async () => {
+    const url = freshBaseURL();
+    vi.mocked(fetch).mockResolvedValueOnce(new Response("unauthorized", { status: 401 }));
+
+    await expect(
+      createModel({ baseURL: url, apiKey: "wrong-key", format: "openai", model: "" })
+    ).rejects.toThrow(`Model discovery failed: 401 at ${url}/v1/models`);
+  });
+
+  it("adds the missing-model hint only when discovery returns no models", async () => {
+    const url = freshBaseURL();
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: [] }));
+
+    await expect(
+      createModel({ baseURL: url, apiKey: "secret", format: "openai", model: "" })
+    ).rejects.toThrow(`No models listed at ${url}/v1/models Set LLM_MODEL for this endpoint.`);
+  });
+
+  it("rejects a discovery response whose selected entry has no id", async () => {
+    const url = freshBaseURL();
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: [{ status: { value: "loaded" } }] }));
+
+    await expect(
+      createModel({ baseURL: url, apiKey: "secret", format: "openai", model: "" })
+    ).rejects.toThrow(`Model discovery returned an entry without an id at ${url}/v1/models`);
+  });
+
+  it("does not cache a discovered entry without an id", async () => {
+    const url = freshBaseURL();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(jsonResponse({ data: [{ status: { value: "loaded" } }] }))
+      .mockResolvedValueOnce(jsonResponse({ data: [{ id: "model-a" }] }));
+
+    await expect(discoverLlamaCppModel(url)).rejects.toThrow(
+      `Model discovery returned an entry without an id at ${url}/v1/models`
+    );
+    await expect(discoverLlamaCppModel(url)).resolves.toBe("model-a");
+  });
+
+  it("does not share discovery results between different credentials for the same URL", async () => {
+    const url = freshBaseURL();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(jsonResponse({ data: [{ id: "model-a" }] }))
+      .mockResolvedValueOnce(jsonResponse({ data: [{ id: "model-b" }] }));
+
+    await expect(discoverLlamaCppModel(url, "key-a")).resolves.toBe("model-a");
+    await expect(discoverLlamaCppModel(url, "key-b")).resolves.toBe("model-b");
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("reuses discovery only when URL and effective credential match", async () => {
+    const url = freshBaseURL();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(jsonResponse({ data: [{ id: "model-a" }] }))
+      .mockResolvedValueOnce(jsonResponse({ data: [{ id: "model-b" }] }));
+
+    await expect(discoverLlamaCppModel(url, "secret")).resolves.toBe("model-a");
+    await expect(discoverLlamaCppModel(url, "secret")).resolves.toBe("model-a");
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    await expect(discoverLlamaCppModel(url)).resolves.toBe("model-b");
+    await expect(discoverLlamaCppModel(url, "not-needed")).resolves.toBe("model-b");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not let one credential inherit another credential's failed discovery", async () => {
+    const url = freshBaseURL();
+    vi.mocked(fetch)
+      .mockRejectedValueOnce(new Response("unauthorized", { status: 401 }))
+      .mockResolvedValueOnce(jsonResponse({ data: [{ id: "model-a" }] }));
+
+    await expect(discoverLlamaCppModel(url, "key-a")).rejects.toThrow();
+    await expect(discoverLlamaCppModel(url, "key-b")).resolves.toBe("model-a");
+
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("does not re-fetch within the TTL window", async () => {
