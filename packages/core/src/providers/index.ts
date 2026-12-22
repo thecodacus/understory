@@ -156,6 +156,8 @@ export function resolveFallbackConfig(env: NodeJS.ProcessEnv = process.env): Mod
 const DISCOVERY_TTL_MS = 60_000;
 const discoveryCache = new Map<string, { promise: Promise<string>; expiresAt: number }>();
 
+class NoModelsError extends Error {}
+
 function effectiveApiKey(apiKey?: string): string | undefined {
   return apiKey && apiKey !== "not-needed" ? apiKey : undefined;
 }
@@ -191,7 +193,7 @@ export async function discoverLlamaCppModel(baseURL: string, apiKey?: string): P
     };
     const models = body.data ?? [];
     if (models.length === 0) {
-      throw new Error(`No models listed at ${url}/models`);
+      throw new NoModelsError(`No models listed at ${url}/models`);
     }
     const loaded = models.find((m) => m.status?.value === "loaded");
     return (loaded ?? models[0]).id;
@@ -212,8 +214,11 @@ export async function createModel(cfg: ModelConfig): Promise<ResolvedLanguageMod
     if (cfg.format === "openai") {
       try {
         model = await discoverLlamaCppModel(cfg.baseURL, cfg.apiKey);
-      } catch {
-        throw new Error("LLM_MODEL is required for this endpoint.");
+      } catch (err) {
+        if (err instanceof NoModelsError) {
+          throw new Error(`${err.message} Set LLM_MODEL for this endpoint.`, { cause: err });
+        }
+        throw err;
       }
     } else {
       throw new Error("LLM_MODEL is required for this endpoint.");

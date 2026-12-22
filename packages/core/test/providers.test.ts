@@ -57,6 +57,24 @@ describe("discoverLlamaCppModel", () => {
     });
   });
 
+  it("preserves discovery authentication errors instead of reporting a missing model", async () => {
+    const url = freshBaseURL();
+    vi.mocked(fetch).mockResolvedValueOnce(new Response("unauthorized", { status: 401 }));
+
+    await expect(
+      createModel({ baseURL: url, apiKey: "wrong-key", format: "openai", model: "" })
+    ).rejects.toThrow(`Model discovery failed: 401 at ${url}/v1/models`);
+  });
+
+  it("adds the missing-model hint only when discovery returns no models", async () => {
+    const url = freshBaseURL();
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: [] }));
+
+    await expect(
+      createModel({ baseURL: url, apiKey: "secret", format: "openai", model: "" })
+    ).rejects.toThrow(`No models listed at ${url}/v1/models Set LLM_MODEL for this endpoint.`);
+  });
+
   it("does not share discovery results between different credentials for the same URL", async () => {
     const url = freshBaseURL();
     vi.mocked(fetch)
